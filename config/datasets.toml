@@ -1,0 +1,22 @@
+# Dataset sync configuration for data-sync.
+# Paths are resolved relative to the directory the tool is started from.
+
+[defaults]
+remote = "mirror.local:/srv/datasets"
+verify = "sha256"
+retention = 3
+
+[dataset.imagenet-mini]
+path = "datasets/imagenet-mini"
+remote = "mirror.local:/srv/datasets/imagenet-mini"
+checksum_manifest = "manifests/imagenet-mini.sha256"
+verify = "sha256"
+retention = 2
+exclude = "*.tmp"
+
+[dataset.openweb-text]
+path = "datasets/openweb-text"
+remote = "mirror.local:/srv/datasets/openweb-text"
+checksum_manifest = "manifests/openweb-text.sha256"
+verify = "sha256"
+retention = 3
