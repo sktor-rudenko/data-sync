@@ -1,0 +1,163 @@
+#!/usr/bin/env bash
+# data-sync: checksum-verified dataset synchronisation over rsync.
+set -u
+
+PROG="data-sync"
+VERSION="0.3.0"
+
+EXIT_OK=0
+EXIT_USAGE=2
+EXIT_MISMATCH=3
+EXIT_MISSING=4
+
+SCRIPT_DIR="$(CDPATH= cd -- "$(dirname -- "$0")" && pwd)"
+CONFIG_FILE="${DATA_SYNC_CONFIG:-$SCRIPT_DIR/../config/datasets.toml}"
+
+# shellcheck source=../lib/config.sh
+. "$SCRIPT_DIR/../lib/config.sh"
+# shellcheck source=../lib/checksums.sh
+. "$SCRIPT_DIR/../lib/checksums.sh"
+
+log() {
+  printf '%s: %s\n' "$PROG" "$*" >&2
+}
+
+usage() {
+  cat <<'EOF'
+usage: data-sync [options] [dataset ...]
+
+  -c, --config PATH    TOML configuration file
+  -l, --list           print configured dataset names
+  -n, --dry-run        print rsync commands without running them
+      --check          verify checksum manifests only
+      --manifest PATH  override the manifest path
+  -h, --help           show this help
+  -V, --version        print the version
+EOF
+}
+
+dataset_field() {
+  local name="$1" key="$2" literal="$3" value
+  value="$(config_get "dataset.$name" "$key" "")"
+  if [ -z "$value" ]; then
+    value="$(config_get defaults "$key" "$literal")"
+  fi
+  printf '%s' "$value"
+}
+
+check_dataset() {
+  local name="$1" override="$2" path manifest verify
+  path="$(config_get "dataset.$name" path "")"
+  manifest="${override:-$(config_get "dataset.$name" checksum_manifest "")}"
+  verify="$(dataset_field "$name" verify sha256)"
+  if [ -z "$path" ] || [ ! -d "$path" ]; then
+    log "dataset $name path $path is missing"
+    return "$EXIT_MISSING"
+  fi
+  if [ -z "$manifest" ]; then
+    log "dataset $name has no checksum manifest"
+    return "$EXIT_MISSING"
+  fi
+  if ! checksum_verify_manifest "$path" "$manifest" "$verify" >/dev/null; then
+    log "dataset $name checksum mismatch against $manifest"
+    return "$EXIT_MISMATCH"
+  fi
+  log "dataset $name checksums match"
+  return "$EXIT_OK"
+}
+
+sync_dataset() {
+  local name="$1" dry="$2" path remote manifest verify exclude
+  path="$(config_get "dataset.$name" path "")"
+  if [ -z "$path" ]; then
+    log "dataset $name has no path entry"
+    return "$EXIT_MISSING"
+  fi
+  remote="$(dataset_field "$name" remote "")"
+  manifest="$(config_get "dataset.$name" checksum_manifest "")"
+  verify="$(dataset_field "$name" verify sha256)"
+  exclude="$(config_get "dataset.$name" exclude "")"
+
+  if [ -n "$manifest" ] && [ -r "$manifest" ] && [ -d "$path" ]; then
+    if ! checksum_verify_manifest "$path" "$manifest" "$verify" >/dev/null; then
+      log "dataset $name local tree drifted from $manifest"
+      return "$EXIT_MISMATCH"
+    fi
+  fi
+
+  if [ -z "$remote" ]; then
+    log "dataset $name has no remote and defaults.remote is unset"
+    return "$EXIT_MISSING"
+  fi
+
+  local -a cmd=(rsync -a --delete --partial)
+  [ -n "$exclude" ] && cmd+=(--exclude "$exclude")
+  [ "$dry" = "1" ] && cmd+=(--dry-run)
+  cmd+=("$remote" "$path/")
+  printf '%s\n' "${cmd[*]}"
+
+  if [ "$dry" = "1" ]; then
+    return "$EXIT_OK"
+  fi
+
+  mkdir -p "$path" || return "$EXIT_MISSING"
+  if ! "${cmd[@]}"; then
+    log "rsync failed for dataset $name"
+    return 1
+  fi
+  if [ -n "$manifest" ]; then
+    checksum_write_manifest "$path" "$manifest" "$verify" >/dev/null || return 1
+    log "recorded manifest $manifest"
+  fi
+  return "$EXIT_OK"
+}
+
+main() {
+  local -a names=()
+  local dry=0 check=0 list=0 manifest_override="" status=0 name
+
+  while [ $# -gt 0 ]; do
+    case "$1" in
+      -c|--config)
+        [ $# -ge 2 ] || { log "option $1 needs a value"; return "$EXIT_USAGE"; }
+        CONFIG_FILE="$2"; shift 2 ;;
+      -l|--list) list=1; shift ;;
+      -n|--dry-run) dry=1; shift ;;
+      --check) check=1; shift ;;
+      --manifest)
+        [ $# -ge 2 ] || { log "option $1 needs a value"; return "$EXIT_USAGE"; }
+        manifest_override="$2"; shift 2 ;;
+      -h|--help) usage; return "$EXIT_OK" ;;
+      -V|--version) printf '%s %s\n' "$PROG" "$VERSION"; return "$EXIT_OK" ;;
+      --) shift; while [ $# -gt 0 ]; do names+=("$1"); shift; done ;;
+      -*) log "unknown option $1"; usage >&2; return "$EXIT_USAGE" ;;
+      *) names+=("$1"); shift ;;
+    esac
+  done
+
+  config_load "$CONFIG_FILE" || return "$EXIT_MISSING"
+
+  if [ "${#names[@]}" -eq 0 ]; then
+    mapfile -t names < <(config_datasets)
+  fi
+  if [ "${#names[@]}" -eq 0 ]; then
+    log "no datasets configured in $CONFIG_FILE"
+    return "$EXIT_MISSING"
+  fi
+
+  if [ "$list" = "1" ]; then
+    printf '%s\n' "${names[@]}"
+    return "$EXIT_OK"
+  fi
+
+  for name in "${names[@]}"; do
+    if [ "$check" = "1" ]; then
+      check_dataset "$name" "$manifest_override" || status=$?
+    else
+      sync_dataset "$name" "$dry" || status=$?
+    fi
+  done
+  return "$status"
+}
+
+main "$@"
