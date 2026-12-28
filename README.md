@@ -48,6 +48,12 @@ Every `[dataset.<name>]` table accepts `path`, `remote`, `checksum_manifest`,
 `[defaults]` table, and an absent `remote` is treated as a configuration
 error rather than a silent local copy.
 
+## Limitations
+
+A local tree that drifted from its manifest is refused rather than repaired;
+clear the manifest deliberately when the drift is intentional. `retention` is
+read but not yet enforced, so manifest files are kept until removed by hand.
+
 ## Tests
 
     bash tests/run-tests.sh
